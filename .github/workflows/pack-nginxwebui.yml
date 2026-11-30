@@ -1,0 +1,40 @@
+name: 打包 nginxWebUI 离线包
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack-nginxwebui:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 生成标准 docker-compose.yml 配置文件
+        run: |
+          mkdir -p nginxwebui
+          cat << 'EOF' > nginxwebui/docker-compose.yml
+          version: "3.2"
+          services:
+            nginxWebUi-server:
+              image: cym1102/nginxwebui:latest
+              volumes:
+                - type: bind
+                  source: "/home/nginxWebUI"
+                  target: "/home/nginxWebUI"
+              environment:
+                BOOT_OPTIONS: "--server.port=8080"
+              privileged: true
+              network_mode: "host"
+              restart: always
+          EOF
+
+      - name: 2. 拉取官方现成镜像并压缩打包
+        run: |
+          docker pull cym1102/nginxwebui:latest
+          docker save cym1102/nginxwebui:latest | gzip > nginxwebui-images.tar.gz
+
+      - name: 3. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginxwebui-offline-bundle
+          path: |
+            nginxwebui-images.tar.gz
+            nginxwebui/
