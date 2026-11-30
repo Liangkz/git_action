@@ -1,0 +1,44 @@
+name: 打包 Nginx UI 离线包
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack-nginx-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 生成标准离线 docker-compose.yml 配置
+        run: |
+          mkdir -p nginx-ui-offline
+          cat << 'EOF' > nginx-ui-offline/docker-compose.yml
+          services:
+            nginx-ui:
+              image: uozi/nginx-ui:latest
+              container_name: nginx-ui
+              restart: always
+              stdin_open: true
+              tty: true
+              environment:
+                - TZ=Asia/Shanghai
+              volumes:
+                - './nginx:/etc/nginx'
+                - './nginx-ui:/etc/nginx-ui'
+                - './www:/var/www'
+                - '/var/run/docker.sock:/var/run/docker.sock'
+              ports:
+                - '8080:80'
+                - '8443:443'
+          EOF
+
+      - name: 2. 拉取官方镜像并压缩打包
+        run: |
+          docker pull uozi/nginx-ui:latest
+          docker save uozi/nginx-ui:latest | gzip > nginx-ui-images.tar.gz
+
+      - name: 3. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-ui-offline-bundle
+          path: |
+            nginx-ui-images.tar.gz
+            nginx-ui-offline/
