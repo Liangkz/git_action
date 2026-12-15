@@ -1,0 +1,36 @@
+name: 打包 doris-mcp-server 离线包
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack-doris-mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 克隆仓库并构建 Docker 镜像
+        run: |
+          git clone --depth 1 https://github.com
+          cd doris-mcp-server
+          docker build -t doris-mcp-server:latest .
+
+      - name: 2. 改造 docker-compose.yml 为离线镜像模式
+        run: |
+          python3 -c '
+          import re
+          p = "doris-mcp-server/docker-compose.yml"
+          s = open(p).read()
+          s = re.sub(r"build:\s*\n\s*context:\s*\.\s*\n\s*dockerfile:\s*Dockerfile", "image: doris-mcp-server:latest", s)
+          open(p, "w").write(s)
+          '
+
+      - name: 3. 导出镜像并压缩打包
+        run: |
+          docker save doris-mcp-server:latest | gzip > doris-mcp-server-images.tar.gz
+
+      - name: 4. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: doris-mcp-server-offline-bundle
+          path: |
+            doris-mcp-server-images.tar.gz
+            doris-mcp-server/
