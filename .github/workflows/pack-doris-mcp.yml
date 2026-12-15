@@ -9,7 +9,7 @@ jobs:
     steps:
       - name: 1. 克隆仓库并构建 Docker 镜像
         run: |
-          git clone --depth 1 https://github.com
+          git clone --depth 1 https://github.com/apache/doris-mcp-server
           cd doris-mcp-server
           docker build -t doris-mcp-server:latest .
 
