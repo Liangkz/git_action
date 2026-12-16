@@ -26,7 +26,7 @@ jobs:
           echo "目标分支/Tag: ${TARGET_REF} | 匹配版本号: ${TARGET_VER}"
 
           # 1. 克隆指定分支或 Tag 的源码
-          git clone --depth 1 --branch "${TARGET_REF}" https://github.com
+          git clone --depth 1 --branch "${TARGET_REF}" https://github.com/TencentCloud/Octop.git
           cd Octop
 
           PULLED_IMAGE=""
