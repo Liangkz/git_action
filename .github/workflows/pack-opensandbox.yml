@@ -1,0 +1,40 @@
+name: 打包 OpenSandbox 离线包
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack-opensandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 克隆仓库并提取 Compose 配置
+        run: |
+          git clone --depth 1 https://github.com
+          # 官方自带的 docker-compose.example.yaml 默认直接引用预构建镜像，无需修改 build 字段
+          cp OpenSandbox/server/docker-compose.example.yaml OpenSandbox/server/docker-compose.yml
+
+      - name: 2. 拉取核心组件及基础沙箱镜像并压缩打包
+        run: |
+          # 核心控制面与内置运行时组件镜像（当前最新稳定版本 tag 对应 1.3.x 系列）
+          IMAGES=(
+            "opensandbox/server:release-1.3.1"
+            "opensandbox/execd:release-1.3.0"
+            "opensandbox/egress:release-1.3.0"
+            "python:3.11-slim"
+            "alpine:latest"
+          )
+
+          for img in "${IMAGES[@]}"; do
+            docker pull "$img"
+          done
+
+          docker save "${IMAGES[@]}" | gzip > opensandbox-images.tar.gz
+
+      - name: 3. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensandbox-offline-bundle
+          path: |
+            opensandbox-images.tar.gz
+            OpenSandbox/server/
+            OpenSandbox/examples/
