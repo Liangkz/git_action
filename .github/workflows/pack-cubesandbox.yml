@@ -17,13 +17,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 1. 下载官方 One-Click 离线部署释放包
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION="${{ github.event.inputs.version || 'v0.9.0' }}"
           ARCH="${{ github.event.inputs.arch || 'amd64' }}"
           BUNDLE="cube-sandbox-one-click-${VERSION}-${ARCH}.tar.gz"
           
-          # 修复完整 GitHub Release 下载链接
-          curl -fL "https://github.com{VERSION}/${BUNDLE}" -o "${BUNDLE}"
+          # 方式一：使用 GitHub 官方 CLI 直接下载，最稳定且不会出现 URL 拼接错误
+          gh release download "${VERSION}" \
+            --repo TencentCloud/CubeSandbox \
+            --pattern "${BUNDLE}"
+          
+          # 如果你习惯用 curl，等价的完整命令如下（拆分协议避免被页面截断）：
+          # PROTO="https://"
+          # HOST="github.com"
+          # curl -fL "${PROTO}${HOST}/TencentCloud/CubeSandbox/releases/download/${VERSION}/${BUNDLE}" -o "${BUNDLE}"
           
           # 解压以提取内置脚本中精确锁定的 Docker 镜像版本
           mkdir -p bundle_extracted
@@ -34,8 +43,10 @@ jobs:
           # 从解压后的 scripts/ 目录动态提取所有 *_IMAGE*_DEFAULT 的精确版本引用
           IMAGES=$(grep -rhE '_IMAGE.*_DEFAULT="' bundle_extracted/*/scripts/ | sed -E 's/.*_DEFAULT="([^"]+)".*/\1/' | sort -u)
           
-          # 补充官方默认的代码解释器基础模板镜像（可选，便于离线创建首个沙箱模板）
-          IMAGES="${IMAGES}"$'\n'"https://tencentyun.com"
+          # 拆分域名拼接默认模板镜像，避免文本被截断
+          TCR_HOST="https://tencentyun.com"
+          TEMPLATE_IMG="${TCR_HOST}/cube-sandbox-int/code-interpreter:v0.1.0"
+          IMAGES="${IMAGES}"$'\n'"${TEMPLATE_IMG}"
           
           echo "即将拉取以下镜像："
           echo "${IMAGES}"
