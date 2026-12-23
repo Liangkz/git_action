@@ -14,7 +14,7 @@ jobs:
     steps:
       - name: 1. 克隆仓库并生成离线版 docker-compose.yml
         run: |
-          git clone --depth 1 https://github.com
+          git clone --depth 1 https://github.com/agentgateway/agentgateway.git
           
           # 生成配置目录与基础 YAML 配置
           mkdir -p agentgateway/deploy-offline/config
