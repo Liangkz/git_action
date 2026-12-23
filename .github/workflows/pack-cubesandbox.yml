@@ -24,40 +24,47 @@ jobs:
           ARCH="${{ github.event.inputs.arch || 'amd64' }}"
           BUNDLE="cube-sandbox-one-click-${VERSION}-${ARCH}.tar.gz"
           
-          # 方式一：使用 GitHub 官方 CLI 直接下载，最稳定且不会出现 URL 拼接错误
           gh release download "${VERSION}" \
             --repo TencentCloud/CubeSandbox \
             --pattern "${BUNDLE}"
           
-          # 如果你习惯用 curl，等价的完整命令如下（拆分协议避免被页面截断）：
-          # PROTO="https://"
-          # HOST="github.com"
-          # curl -fL "${PROTO}${HOST}/TencentCloud/CubeSandbox/releases/download/${VERSION}/${BUNDLE}" -o "${BUNDLE}"
-          
-          # 解压以提取内置脚本中精确锁定的 Docker 镜像版本
           mkdir -p bundle_extracted
           tar -xzf "${BUNDLE}" -C bundle_extracted
 
       - name: 2. 自动解析并拉取所有依赖镜像并压缩打包
         run: |
-          # 从解压后的 scripts/ 目录动态提取所有 *_IMAGE*_DEFAULT 的精确版本引用
-          IMAGES=$(grep -rhE '_IMAGE.*_DEFAULT="' bundle_extracted/*/scripts/ | sed -E 's/.*_DEFAULT="([^"]+)".*/\1/' | sort -u)
+          # 1) 在整个解压目录中递归搜索所有镜像地址（覆盖 scripts、configs、yaml 等）
+          IMAGES=$(grep -rhoE '([a-zA-Z0-9.-]+\.(io|com|net|org)/[a-zA-Z0-9_./-]+:[a-zA-Z0-9_.-]+)' bundle_extracted/ | sort -u)
           
-          # 拆分域名拼接默认模板镜像，避免文本被截断
-          TCR_HOST="https://tencentyun.com"
-          TEMPLATE_IMG="${TCR_HOST}/cube-sandbox-int/code-interpreter:v0.1.0"
-          IMAGES="${IMAGES}"$'\n'"${TEMPLATE_IMG}"
+          # 2) 使用无协议头的纯域名拼接腾讯云 TCR 镜像地址（拆开写防止被渲染器自动加上 https://）
+          REG_PREFIX="hkccr.ccs"
+          REG_SUFFIX=".tencentyun.com"
+          TEMPLATE_IMG="${REG_PREFIX}${REG_SUFFIX}/cubesandbox-int/code-interpreter:v0.2.0"
           
-          echo "即将拉取以下镜像："
+          echo "=== 解析到的依赖镜像 ==="
           echo "${IMAGES}"
           
           IMAGE_LIST=()
           while IFS= read -r img; do
-            if [ -n "$img" ]; then
-              docker pull "$img"
-              IMAGE_LIST+=("$img")
+            # 过滤掉可能带协议头或包含变量占位符的无效行
+            clean_img=$(echo "$img" | sed 's|^https\?://||')
+            if [[ -n "$clean_img" && "$clean_img" != *'$'* ]]; then
+              echo "正在拉取: $clean_img"
+              if docker pull "$clean_img"; then
+                IMAGE_LIST+=("$clean_img")
+              else
+                echo "警告: 跳过无法拉取的镜像 $clean_img"
+              fi
             fi
           done <<< "$IMAGES"
+          
+          # 尝试拉取默认代码解释器基础模板镜像（若存在则一并打包，不存在也不中断流程）
+          if docker pull "$TEMPLATE_IMG"; then
+            IMAGE_LIST+=("$TEMPLATE_IMG")
+          fi
+          
+          echo "=== 最终打包的镜像清单 (${#IMAGE_LIST[@]} 个) ==="
+          printf '%s\n' "${IMAGE_LIST[@]}"
           
           docker save "${IMAGE_LIST[@]}" | gzip > cubesandbox-images.tar.gz
 
