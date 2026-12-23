@@ -1,0 +1,56 @@
+name: 打包 agentgateway 离线包
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '镜像版本标签 (如 v1.8.1 或 latest-dev)'
+        required: true
+        default: 'v1.8.1'
+
+jobs:
+  pack-agentgateway:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 克隆仓库并生成离线版 docker-compose.yml
+        run: |
+          git clone --depth 1 https://github.com
+          
+          # 生成配置目录与基础 YAML 配置
+          mkdir -p agentgateway/deploy-offline/config
+          cat << 'EOF' > agentgateway/deploy-offline/config/config.yaml
+          binds:
+            - port: 3000
+              listeners:
+                - routes: []
+          EOF
+
+          # 生成离线部署用的 docker-compose.yml
+          cat << EOF > agentgateway/deploy-offline/docker-compose.yml
+          services:
+            agentgateway:
+              image: cr.agentgateway.dev/agentgateway:${{ inputs.version }}
+              container_name: agentgateway
+              restart: unless-stopped
+              ports:
+                - "3000:3000"
+                - "4000:4000"
+                - "15000:15000"
+              volumes:
+                - ./config:/config
+          EOF
+
+      - name: 2. 拉取官方镜像并压缩打包
+        run: |
+          IMAGE="cr.agentgateway.dev/agentgateway:${{ inputs.version }}"
+          docker pull "$IMAGE"
+          docker save "$IMAGE" | gzip > agentgateway-images.tar.gz
+
+      - name: 3. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentgateway-offline-bundle
+          path: |
+            agentgateway-images.tar.gz
+            agentgateway/deploy-offline/
+            agentgateway/examples/
