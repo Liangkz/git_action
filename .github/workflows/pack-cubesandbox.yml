@@ -1,0 +1,59 @@
+name: 打包 CubeSandbox 离线包
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'CubeSandbox 发布版本号 (例如 v0.9.0)'
+        required: true
+        default: 'v0.9.0'
+      arch:
+        description: '目标机器架构 (amd64 或 arm64)'
+        required: true
+        default: 'amd64'
+
+jobs:
+  pack-cubesandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 下载官方 One-Click 离线部署释放包
+        run: |
+          VERSION="${{ github.event.inputs.version || 'v0.9.0' }}"
+          ARCH="${{ github.event.inputs.arch || 'amd64' }}"
+          BUNDLE="cube-sandbox-one-click-${VERSION}-${ARCH}.tar.gz"
+          
+          # 下载包含二进制文件、vmlinux、安装脚本及镜像版本清单的官方释放包
+          curl -fL "https://github.com{VERSION}/${BUNDLE}" -o "${BUNDLE}"
+          
+          # 解压以提取内置脚本中精确锁定的 Docker 镜像版本
+          mkdir -p bundle_extracted
+          tar -xzf "${BUNDLE}" -C bundle_extracted
+
+      - name: 2. 自动解析并拉取所有依赖镜像并压缩打包
+        run: |
+          # 从解压后的 scripts/ 目录动态提取所有 *_IMAGE*_DEFAULT 的精确版本引用
+          IMAGES=$(grep -rhE '_IMAGE.*_DEFAULT="' bundle_extracted/*/scripts/ | sed -E 's/.*_DEFAULT="([^"]+)".*/\1/' | sort -u)
+          
+          # 额外补充官方默认的代码解释器基础模板镜像（可选，便于离线创建首个沙箱模板）
+          IMAGES="${IMAGES}"$'\n'"https://tencentcloudcr.com"
+          
+          echo "即将拉取以下镜像："
+          echo "${IMAGES}"
+          
+          IMAGE_LIST=()
+          while IFS= read -r img; do
+            if [ -n "$img" ]; then
+              docker pull "$img"
+              IMAGE_LIST+=("$img")
+            fi
+          done <<< "$IMAGES"
+          
+          docker save "${IMAGE_LIST[@]}" | gzip > cubesandbox-images.tar.gz
+
+      - name: 3. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: cubesandbox-offline-bundle-${{ github.event.inputs.arch || 'amd64' }}
+          path: |
+            cube-sandbox-one-click-*.tar.gz
+            cubesandbox-images.tar.gz
