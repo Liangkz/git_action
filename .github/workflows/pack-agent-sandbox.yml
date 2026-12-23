@@ -1,0 +1,71 @@
+name: 打包 Kubernetes Agent-Sandbox 离线包
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布版本号 (例如 v1.0.2，留空则自动获取最新版)'
+        required: false
+        default: ''
+
+jobs:
+  pack-agent-sandbox:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 下载官方 K8s 部署清单与源码示例
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p agent-sandbox-offline/manifests
+          VERSION="${{ github.event.inputs.version }}"
+
+          # 下载核心 + 扩展 CRD 与控制器清单 (sandbox-with-extensions.yaml 等)
+          if [ -z "$VERSION" ]; then
+            gh release download --repo kubernetes-sigs/agent-sandbox \
+              --pattern "*.yaml" \
+              --dir agent-sandbox-offline/manifests
+          else
+            gh release download "$VERSION" --repo kubernetes-sigs/agent-sandbox \
+              --pattern "*.yaml" \
+              --dir agent-sandbox-offline/manifests
+          fi
+
+          # 浅克隆仓库以保留 sandbox-router 部署配置、helm chart 及 examples 示例
+          gh repo clone kubernetes-sigs/agent-sandbox agent-sandbox-offline/repo -- --depth 1
+
+      - name: 2. 提取清单中的控制器及路由组件镜像并打包
+        run: |
+          # 从下载的 Release YAML 及 sandbox-router 部署文件中动态提取所有镜像地址
+          IMAGES=$(grep -rhoE 'image:\s*["'\'']?[a-zA-Z0-9._/-]+:[a-zA-Z0-9._-]+["'\'']?' \
+            agent-sandbox-offline/manifests/ \
+            agent-sandbox-offline/repo/sandbox-router/ \
+            | sed -E 's/image:\s*["'\'']?([^"'\'' ]+)["'\'']?/\1/' \
+            | sort -u)
+
+          # 额外补充一个通用基础沙箱容器镜像（用于离线测试创建首个 Sandbox Pod）
+          IMAGES="${IMAGES}"$'\n'"python:3.11-slim"
+
+          echo "=== 即将拉取以下镜像 ==="
+          echo "${IMAGES}"
+
+          IMAGE_LIST=()
+          while IFS= read -r img; do
+            if [ -n "$img" ]; then
+              echo "正在拉取: $img"
+              if docker pull "$img"; then
+                IMAGE_LIST+=("$img")
+              else
+                echo "警告: 跳过无法拉取的镜像 $img"
+              fi
+            fi
+          done <<< "$IMAGES"
+
+          docker save "${IMAGE_LIST[@]}" | gzip > agent-sandbox-images.tar.gz
+
+      - name: 3. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-sandbox-offline-bundle
+          path: |
+            agent-sandbox-images.tar.gz
+            agent-sandbox-offline/
