@@ -9,7 +9,7 @@ jobs:
     steps:
       - name: 1. 克隆仓库并提取 Compose 配置
         run: |
-          git clone --depth 1 https://github.com
+          git clone --depth 1 https://github.com/opensandbox-group/OpenSandbox.git
           # 官方自带的 docker-compose.example.yaml 默认直接引用预构建镜像，无需修改 build 字段
           cp OpenSandbox/server/docker-compose.example.yaml OpenSandbox/server/docker-compose.yml
 
