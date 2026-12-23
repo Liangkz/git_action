@@ -1,0 +1,87 @@
+name: 打包 DeerFlow 2.0 离线包
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack-deerflow:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 使用 gh CLI 克隆仓库并生成基础配置文件
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh repo clone bytedance/deer-flow -- --depth 1
+          cd deer-flow
+          
+          # 复制官方模板生成离线启动所需的最小化配置骨架（部署时只需填入真实 API Key）
+          cp config.example.yaml config.yaml
+          cp extensions_config.example.json extensions_config.json
+          cp .env.example .env
+
+      - name: 2. 构建所有业务镜像并拉取沙箱及网关基础镜像
+        run: |
+          cd deer-flow
+          
+          # 1) 执行官方初始化命令（会自动拉取沙箱基础镜像，如 aio-sandbox 等）
+          make docker-init || true
+          
+          # 2) 构建 DeerFlow 2.0 全部本地服务镜像（frontend, backend, gateway, nginx 等）
+          docker compose -f docker/docker-compose.yaml build
+          
+          # 3) 提取当前本地所有已构建及拉取的镜像名称（排除悬空无标签镜像）
+          IMAGES=$(docker images --format "{{.Repository}}:{{.Tag}}" | grep -v "<none>" | sort -u)
+          
+          echo "即将导出以下全部镜像："
+          echo "${IMAGES}"
+          
+          docker save ${IMAGES} | gzip > ../deerflow-images.tar.gz
+
+      - name: 3. 改造 docker-compose.yaml 为纯离线镜像模式
+        run: |
+          python3 -c '
+          import re, subprocess
+
+          compose_path = "deer-flow/docker/docker-compose.yaml"
+          s = open(compose_path).read()
+
+          # 获取 docker compose 实际生成的本地镜像名映射并替换 build 块
+          out = subprocess.check_output(
+              ["docker", "compose", "-f", compose_path, "config", "--images"],
+              text=True
+          ).strip().splitlines()
+
+          # 将每个服务的 build: 区块替换为对应的已打包本地 image: 标签
+          lines = s.splitlines()
+          new_lines = []
+          skip_build = False
+          build_indent = 0
+          img_idx = 0
+
+          for line in lines:
+              stripped = line.lstrip()
+              indent = len(line) - len(stripped)
+              if skip_build:
+                  if stripped == "" or indent > build_indent:
+                      continue
+                  else:
+                      skip_build = False
+              if stripped.startswith("build:"):
+                  skip_build = True
+                  build_indent = indent
+                  if img_idx < len(out):
+                      new_lines.append(" " * indent + f"image: {out[img_idx]}")
+                      img_idx += 1
+                  continue
+              new_lines.append(line)
+
+          open(compose_path, "w").write("\n".join(new_lines) + "\n")
+          '
+
+      - name: 4. 上传离线包供下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: deerflow-offline-bundle
+          path: |
+            deerflow-images.tar.gz
+            deer-flow/
