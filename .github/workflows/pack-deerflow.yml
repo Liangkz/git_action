@@ -14,44 +14,56 @@ jobs:
           gh repo clone bytedance/deer-flow -- --depth 1
           cd deer-flow
           
-          # 复制官方模板生成离线启动所需的最小化配置骨架（部署时只需填入真实 API Key）
           cp config.example.yaml config.yaml
           cp extensions_config.example.json extensions_config.json
           cp .env.example .env
 
-      - name: 2. 构建所有业务镜像并拉取沙箱及网关基础镜像
+      - name: 2. 构建所有业务镜像并拉取沙箱镜像
         run: |
           cd deer-flow
+          REPO_DIR=$(pwd)
           
-          # 1) 执行官方初始化命令（会自动拉取沙箱基础镜像，如 aio-sandbox 等）
-          make docker-init || true
+          # 1) 补充 docker-compose.yaml 校验所需的环境变量，避免挂载路径为空报错
+          cat <<EOF >> .env
+          DEER_FLOW_ROOT=${REPO_DIR}
+          DEER_FLOW_HOME=${REPO_DIR}/.deer-flow
+          DEER_FLOW_CONFIG_PATH=${REPO_DIR}/config.yaml
+          DEER_FLOW_EXTENSIONS_CONFIG_PATH=${REPO_DIR}/extensions_config.json
+          BETTER_AUTH_SECRET=offline-placeholder-secret-key-32chars
+          DEER_FLOW_INTERNAL_AUTH_TOKEN=offline-placeholder-internal-token
+          EOF
+          mkdir -p .deer-flow
           
-          # 2) 构建 DeerFlow 2.0 全部本地服务镜像（frontend, backend, gateway, nginx 等）
-          docker compose -f docker/docker-compose.yaml build
+          # 2) 从 config.example.yaml 提取内置的沙箱 Docker 镜像并强制拉取（即使默认是 local 模式也提前打包）
+          SANDBOX_IMG=$(grep -E '^\s*image:' config.example.yaml | head -n 1 | awk '{print $2}' | tr -d '"' | tr -d "'")
+          if [ -n "$SANDBOX_IMG" ]; then
+            echo "正在拉取沙箱镜像: $SANDBOX_IMG"
+            docker pull "$SANDBOX_IMG"
+          fi
           
-          # 3) 提取当前本地所有已构建及拉取的镜像名称（排除悬空无标签镜像）
+          # 3) 显式指定 --env-file 构建全部本地服务镜像
+          docker compose --env-file .env -f docker/docker-compose.yaml build
+          
+          # 4) 导出所有已构建及拉取的镜像
           IMAGES=$(docker images --format "{{.Repository}}:{{.Tag}}" | grep -v "<none>" | sort -u)
-          
           echo "即将导出以下全部镜像："
           echo "${IMAGES}"
-          
           docker save ${IMAGES} | gzip > ../deerflow-images.tar.gz
 
       - name: 3. 改造 docker-compose.yaml 为纯离线镜像模式
         run: |
           python3 -c '
-          import re, subprocess
+          import subprocess
 
           compose_path = "deer-flow/docker/docker-compose.yaml"
+          env_path = "deer-flow/.env"
           s = open(compose_path).read()
 
-          # 获取 docker compose 实际生成的本地镜像名映射并替换 build 块
           out = subprocess.check_output(
-              ["docker", "compose", "-f", compose_path, "config", "--images"],
+              ["docker", "compose", "--env-file", env_path, "-f", compose_path, "config", "--images"],
               text=True
           ).strip().splitlines()
 
-          # 将每个服务的 build: 区块替换为对应的已打包本地 image: 标签
           lines = s.splitlines()
           new_lines = []
           skip_build = False
@@ -77,6 +89,8 @@ jobs:
 
           open(compose_path, "w").write("\n".join(new_lines) + "\n")
           '
+          # 清理构建时写入的 Runner 绝对路径变量，保留干净的 .env 供离线机器使用
+          cp deer-flow/.env.example deer-flow/.env
 
       - name: 4. 上传离线包供下载
         uses: actions/upload-artifact@v4
