@@ -1,0 +1,85 @@
+name: 打包 JumpServer 离线包
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'JumpServer 分支或 Tag (例如 v4.10.0、v5.0.0 或 dev，留空默认拉取最新正式 Tag)'
+        required: false
+        default: ''
+
+jobs:
+  pack-jumpserver:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 解析目标版本并获取 JumpServer 部署安装器 (installer)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TARGET_REF="${{ github.event.inputs.ref }}"
+
+          # 若未手动指定分支或 Tag，自动查询 jumpserver/jumpserver 最新 Release Tag
+          if [ -z "$TARGET_REF" ]; then
+            TARGET_REF=$(gh release view --repo jumpserver/jumpserver --json tagName -q .tagName)
+          fi
+
+          echo "目标版本: ${TARGET_REF}"
+          echo "TARGET_REF=${TARGET_REF}" >> $GITHUB_ENV
+
+          # 优先按对应版本克隆 jumpserver/installer；若输入的是 dev 等分支则回退克隆 installer 默认主分支
+          if gh repo clone jumpserver/installer jumpserver-installer -- --depth 1 --branch "${TARGET_REF}" 2>/dev/null; then
+            echo "成功克隆 installer 对应标签: ${TARGET_REF}"
+          else
+            echo "未找到同名 installer 标签，克隆默认主分支并切换版本号..."
+            gh repo clone jumpserver/installer jumpserver-installer -- --depth 1
+            # 将安装器内的默认版本变量替换为目标分支/Tag
+            sed -i "s/^VERSION=.*/VERSION=${TARGET_REF}/" jumpserver-installer/static.env || true
+          fi
+
+      - name: 2. 自动解析全套组件镜像并拉取打包
+        run: |
+          cd jumpserver-installer
+
+          # 加载安装器内置的版本环境变量 (VERSION, REDIS_VERSION, POSTGRES_VERSION 等)
+          set -a
+          [ -f static.env ] && source static.env
+          [ -f config-example.txt ] && source config-example.txt
+          set +a
+
+          # 1) 优先尝试调用官方安装器自带的镜像清单/拉取脚本
+          # 2) 同时递归扫描 compose/ 目录下的所有 YAML 文件，提取展开后的精确镜像地址
+          IMAGES=$(
+            for f in compose/*.yml; do
+              envsubst < "$f" 2>/dev/null || cat "$f"
+            done | grep -E '^\s*image:' | awk '{print $2}' | tr -d '"' | tr -d "'" | sort -u
+          )
+
+          echo "=== 解析到的 JumpServer 全套组件镜像 ==="
+          echo "${IMAGES}"
+
+          IMAGE_LIST=()
+          while IFS= read -r img; do
+            # 清理可能残留的协议头或未展开变量
+            clean_img=$(echo "$img" | sed 's|^https\?://||')
+            if [[ -n "$clean_img" && "$clean_img" != *'$'* ]]; then
+              echo "正在拉取: $clean_img"
+              if docker pull "$clean_img"; then
+                IMAGE_LIST+=("$clean_img")
+              else
+                echo "警告: 跳过无法拉取的镜像 $clean_img"
+              fi
+            fi
+          done <<< "$IMAGES"
+
+          echo "=== 最终导出 ${#IMAGE_LIST[@]} 个镜像 ==="
+          docker save "${IMAGE_LIST[@]}" | gzip > ../jumpserver-images-${TARGET_REF}.tar.gz
+
+      - name: 3. 整理安装器目录并上传离线包
+        run: |
+          tar -czf jumpserver-installer-${TARGET_REF}.tar.gz jumpserver-installer/
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpserver-offline-bundle-${{ env.TARGET_REF }}
+          path: |
+            jumpserver-images-*.tar.gz
+            jumpserver-installer/
