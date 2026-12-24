@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'JumpServer 分支或 Tag (例如 v4.10.0、v5.0.0 或 dev，留空默认拉取最新正式 Tag)'
+        description: 'JumpServer 分支或 Tag (例如 v4.10.2、v5.0.0 或 dev，留空默认拉取最新正式 Tag)'
         required: false
         default: ''
 
@@ -12,13 +12,12 @@ jobs:
   pack-jumpserver:
     runs-on: ubuntu-latest
     steps:
-      - name: 1. 解析目标版本并获取 JumpServer 部署安装器 (installer)
+      - name: 1. 解析目标版本并获取 JumpServer 部署安装器
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TARGET_REF="${{ github.event.inputs.ref }}"
 
-          # 若未手动指定分支或 Tag，自动查询 jumpserver/jumpserver 最新 Release Tag
           if [ -z "$TARGET_REF" ]; then
             TARGET_REF=$(gh release view --repo jumpserver/jumpserver --json tagName -q .tagName)
           fi
@@ -26,13 +25,11 @@ jobs:
           echo "目标版本: ${TARGET_REF}"
           echo "TARGET_REF=${TARGET_REF}" >> $GITHUB_ENV
 
-          # 优先按对应版本克隆 jumpserver/installer；若输入的是 dev 等分支则回退克隆 installer 默认主分支
           if gh repo clone jumpserver/installer jumpserver-installer -- --depth 1 --branch "${TARGET_REF}" 2>/dev/null; then
             echo "成功克隆 installer 对应标签: ${TARGET_REF}"
           else
             echo "未找到同名 installer 标签，克隆默认主分支并切换版本号..."
             gh repo clone jumpserver/installer jumpserver-installer -- --depth 1
-            # 将安装器内的默认版本变量替换为目标分支/Tag
             sed -i "s/^VERSION=.*/VERSION=${TARGET_REF}/" jumpserver-installer/static.env || true
           fi
 
@@ -40,14 +37,11 @@ jobs:
         run: |
           cd jumpserver-installer
 
-          # 加载安装器内置的版本环境变量 (VERSION, REDIS_VERSION, POSTGRES_VERSION 等)
           set -a
           [ -f static.env ] && source static.env
           [ -f config-example.txt ] && source config-example.txt
           set +a
 
-          # 1) 优先尝试调用官方安装器自带的镜像清单/拉取脚本
-          # 2) 同时递归扫描 compose/ 目录下的所有 YAML 文件，提取展开后的精确镜像地址
           IMAGES=$(
             for f in compose/*.yml; do
               envsubst < "$f" 2>/dev/null || cat "$f"
@@ -59,7 +53,6 @@ jobs:
 
           IMAGE_LIST=()
           while IFS= read -r img; do
-            # 清理可能残留的协议头或未展开变量
             clean_img=$(echo "$img" | sed 's|^https\?://||')
             if [[ -n "$clean_img" && "$clean_img" != *'$'* ]]; then
               echo "正在拉取: $clean_img"
@@ -74,12 +67,10 @@ jobs:
           echo "=== 最终导出 ${#IMAGE_LIST[@]} 个镜像 ==="
           docker save "${IMAGE_LIST[@]}" | gzip > ../jumpserver-images-${TARGET_REF}.tar.gz
 
-      - name: 3. 整理安装器目录并上传离线包
-        run: |
-          tar -czf jumpserver-installer-${TARGET_REF}.tar.gz jumpserver-installer/
+      - name: 3. 上传离线包供下载
         uses: actions/upload-artifact@v4
         with:
-          name: jumpserver-offline-bundle-${{ env.TARGET_REF }}
+          name: jumpserver-offline-bundle
           path: |
             jumpserver-images-*.tar.gz
             jumpserver-installer/
